@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   image:
-    if: github.repository == 'CagoBHuK/operating-system'
+    if: github.repository == 'CagoBHuK/operating-system' && !startsWith(github.event.head_commit.message, '[verify only]')
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
@@ -87,3 +87,51 @@ jobs:
       - name: Show free space
         if: always()
         run: df -h / /mnt
+
+  verify-download:
+    if: github.repository == 'CagoBHuK/operating-system' && startsWith(github.event.head_commit.message, '[verify only]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Download the first build after it leaves the concurrency group
+        uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51023106343
+          name: haos-generic-x86-64-yt6801-fe794a3
+
+      - name: Verify the downloaded disk image and HAOS partition layout
+        run: |
+          set -euo pipefail
+          grep -Fx 'fe794a31542ba09cb2e3aacc35c1b08c337813d4' build-info.txt
+          grep -Fx 'CONFIG_DWMAC_MOTORCOMM=m' kernel.config
+          grep -F 'dwmac-motorcomm.ko' build-info.txt
+          sha256sum --check SHA256SUMS
+          xz -dc haos_generic-x86-64-*.img.xz > haos.img
+          sfdisk --json haos.img > partitions.json
+          python3 - <<'PY'
+          import json, os
+          with open('partitions.json') as f:
+              table = json.load(f)['partitiontable']
+          assert table['label'] == 'gpt'
+          parts = {p['name']: p for p in table['partitions'] if 'name' in p}
+          sector = table['sectorsize']
+          for name in ['hassos-kernel0', 'hassos-system0', 'hassos-data']:
+              p = parts[name]
+              assert p['size'] > 0
+              assert (p['start'] + p['size']) * sector <= os.path.getsize('haos.img')
+              print(name, p['size'] * sector, 'bytes')
+          with open('haos.img', 'rb') as disk:
+              disk.seek(parts['hassos-system0']['start'] * sector + 1024)
+              assert disk.read(4) == bytes.fromhex('e2e1f5e0'), 'Missing EROFS superblock'
+          PY
+          {
+            echo '### Verified HAOS x86-64 test disk image'
+            echo '[Download from build 1](https://github.com/CagoBHuK/operating-system/actions/runs/51023106343)'
+            echo
+            sed 's/^/    /' build-info.txt SHA256SUMS
+            echo
+            echo 'Physical NIC testing is still required.'
+          } >> "$GITHUB_STEP_SUMMARY"
