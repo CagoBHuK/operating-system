@@ -47,6 +47,7 @@ jobs:
       - name: Verify the kernel config, installed module and image
         run: |
           set -euo pipefail
+          grep -Fx BR2_PACKAGE_HASSIO_CHANNEL_STABLE=y output/.config
           config=output/build/linux-7.3.8/.config
           grep -Fx CONFIG_DWMAC_MOTORCOMM=m "$config"
           grep -Ex 'CONFIG_MOTORCOMM_PHY=[my]' "$config"
@@ -66,6 +67,13 @@ jobs:
           cd verified
           xz -t *.img.xz
           sha256sum *.img.xz | tee SHA256SUMS
+          {
+            echo '### GEEKOM Air12 Lite test image'
+            echo 'Verified Linux 7.3.8 kernel settings, module presence and XZ integrity.'
+            echo 'Hardware link and traffic tests are pending.'
+            echo '    '
+            sed 's/^/    /' build-info.txt SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the standalone image and verification files
         uses: actions/upload-artifact@v7.0.2
