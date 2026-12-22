@@ -1,0 +1,81 @@
+name: HAOS test image for Motorcomm YT6801
+on:
+  push:
+    branches: [test-yt6801-x86-64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haos-test-yt6801
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.repository == 'CagoBHuK/operating-system'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Check out the exact PR commit and its Buildroot submodule
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: fe794a31542ba09cb2e3aacc35c1b08c337813d4
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Check source and prepare the hosted runner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fe794a31542ba09cb2e3aacc35c1b08c337813d4"
+          git submodule status
+          grep -Fx CONFIG_DWMAC_MOTORCOMM=m buildroot-external/kernel/v7.3.y/device-support-pci.config
+          sudo rm -rf /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL
+          df -h / /mnt
+          if [ "$(df --output=avail /mnt | tail -1)" -gt "$(df --output=avail . | tail -1)" ]; then
+            sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/haos-output
+            mkdir -p output
+            sudo mount --bind /mnt/haos-output "$PWD/output"
+          fi
+          sed -i "s/^VERSION_SUFFIX=.*/VERSION_SUFFIX=\"dev$(date +%s)\"/" buildroot-external/meta
+          grep VERSION_SUFFIX buildroot-external/meta
+
+      - name: Build the generic x86-64 disk image locally on the runner
+        run: scripts/enter.sh make generic_x86_64
+
+      - name: Verify the kernel config, installed module and image
+        run: |
+          set -euo pipefail
+          config=output/build/linux-7.3.8/.config
+          grep -Fx CONFIG_DWMAC_MOTORCOMM=m "$config"
+          grep -Ex 'CONFIG_MOTORCOMM_PHY=[my]' "$config"
+          grep -Ex 'CONFIG_STMMAC_LIBPCI=[my]' "$config"
+          module=$(find output/target -type f -name 'dwmac-motorcomm.ko*' -print -quit)
+          test -n "$module"
+          echo "$module"
+          mkdir -p verified
+          {
+            git rev-parse HEAD
+            git submodule status
+            grep -E '^CONFIG_(DWMAC_MOTORCOMM|MOTORCOMM_PHY|STMMAC_LIBPCI|STMMAC_ETH)=' "$config"
+            echo "$module"
+          } | tee verified/build-info.txt
+          cp "$config" verified/kernel.config
+          mv output/images/haos_generic-x86-64-*.img.xz verified/
+          cd verified
+          xz -t *.img.xz
+          sha256sum *.img.xz | tee SHA256SUMS
+
+      - name: Upload the standalone image and verification files
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: haos-generic-x86-64-yt6801-fe794a3
+          path: verified/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Show free space
+        if: always()
+        run: df -h / /mnt
